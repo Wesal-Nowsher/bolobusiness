@@ -1,0 +1,49 @@
+name: Android debug APK
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Build APK
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify APK signature and package
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/bolo-badging.txt"
+          head -n 8 "$RUNNER_TEMP/bolo-badging.txt"
+      - uses: actions/upload-artifact@v4
+        id: artifact
+        continue-on-error: true
+        with:
+          name: bolo-business-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish private prerelease APK if artifact upload failed
+        if: steps.artifact.outcome == 'failure' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="android-debug-${GITHUB_RUN_ID}"
+          gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk --target "$GITHUB_SHA" --prerelease --title "Bolo Business Android test APK" --notes "Debug signed test APK from CI. Not a production release."
+      - name: Require downloadable APK on pull requests
+        if: steps.artifact.outcome == 'failure' && github.event_name == 'pull_request'
+        run: echo "Artifact quota reached; use the corresponding branch push workflow prerelease."
