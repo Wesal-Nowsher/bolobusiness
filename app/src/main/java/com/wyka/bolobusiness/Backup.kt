@@ -18,6 +18,7 @@ object Backup {
     .put("customers",JSONArray(dao.allCustomers().map{JSONObject().put("id",it.id).put("name",it.name).put("phone",it.phone).put("createdAt",it.createdAt)}))
     .put("orders",JSONArray(dao.allOrders().map{JSONObject().put("id",it.id).put("customerId",it.customerId).put("description",it.description).put("totalFils",it.totalFils).put("deliveryDate",it.deliveryDate).put("status",it.status).put("createdAt",it.createdAt)}))
     .put("payments",JSONArray(dao.allPayments().map{JSONObject().put("id",it.id).put("customerId",it.customerId).put("amountFils",it.amountFils).put("note",it.note).put("createdAt",it.createdAt)}))
+    .put("memories",JSONArray(dao.allMemories().map{JSONObject().put("id",it.id).put("history",it.history).put("summary",it.summary).put("question",it.question).put("state",it.state).put("createdAt",it.createdAt)}))
     .put("aliases",JSONArray(dao.allAliases().map{JSONObject().put("normalized",it.normalized).put("customerId",it.customerId)}))
   }
   val stream=context.contentResolver.openOutputStream(uri,"wt")?:error("Cannot open backup file")
@@ -31,13 +32,15 @@ object Backup {
   val os=rows(json.getJSONArray("orders")).map{Order(it.id("id"),it.id("customerId"),it.str("description",300).also{d->require(d.isNotBlank())},it.amount("totalFils"),it.str("deliveryDate",50),it.str("status",30),it.id("createdAt"))}
   val ps=rows(json.getJSONArray("payments")).map{Payment(it.id("id"),it.id("customerId"),it.amount("amountFils"),it.str("note",300),it.id("createdAt"))}
   val aliases=rows(json.getJSONArray("aliases")).map{Alias(it.str("normalized",100).also{n->require(n.isNotBlank()&&normalizedName(n)==n)},it.id("customerId"))}
+  val memories=rows(json.optJSONArray("memories")?:JSONArray()).map{BusinessMemory(it.id("id"),it.str("history",24000),it.str("summary",1800),it.str("question",700),it.str("state",20).also{s->require(s in setOf("pending","complete","paused"))},it.id("createdAt"))}
+  require(memories.map{it.id}.distinct().size==memories.size && memories.count{it.state=="pending"}<=1){"Invalid memories"}
   val ids=cs.map{it.id}.toSet()
   require(ids.size==cs.size && os.map{it.id}.distinct().size==os.size && ps.map{it.id}.distinct().size==ps.size && aliases.map{it.normalized}.distinct().size==aliases.size){"Duplicate backup IDs"}
   require(os.all{it.customerId in ids}&&ps.all{it.customerId in ids}&&aliases.all{it.customerId in ids}){"Invalid customer references"}
   db.withTransaction{
    val dao=db.dao()
-   dao.clearPayments();dao.clearOrders();dao.clearAliases();dao.clearCustomers()
-   cs.forEach{dao.insertCustomer(it)};os.forEach{dao.insertOrder(it)};ps.forEach{dao.insertPayment(it)};aliases.forEach{dao.insertAlias(it)}
+   dao.clearMemories();dao.clearPayments();dao.clearOrders();dao.clearAliases();dao.clearCustomers()
+   cs.forEach{dao.insertCustomer(it)};os.forEach{dao.insertOrder(it)};ps.forEach{dao.insertPayment(it)};aliases.forEach{dao.insertAlias(it)};memories.forEach{dao.insertMemory(it)}
   }
  }
 }
