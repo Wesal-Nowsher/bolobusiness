@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.RecognitionListener
+import android.os.Bundle
+import androidx.compose.animation.core.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,6 +58,10 @@ class BusinessModel(private val db:BusinessDatabase):ViewModel() {
   dao.alias(n)?.let{matches.add(it.customerId)}
   matches.singleOrNull()
  }
+ suspend fun balance(id:Long):Long=db.withTransaction{
+  val dao=db.dao()
+  dao.allOrders().filter{it.customerId==id}.sumOf{it.totalFils}-dao.allPayments().filter{it.customerId==id}.sumOf{it.amountFils}
+ }
  fun backup(context:Context,uri:Uri,restore:Boolean){
   if(saving)return
   saving=true
@@ -62,15 +70,17 @@ class BusinessModel(private val db:BusinessDatabase):ViewModel() {
    catch(e:Exception){alert=e.message?:"Backup operation failed"}finally{saving=false}
   }
  }
- fun save(cmd:BusinessCommand,selected:Long?,rememberAlias:Boolean,onDone:()->Unit){
+ fun save(cmd:BusinessCommand,selected:Long?,rememberAlias:Boolean,autoMessage:((String,Boolean)->Unit)?=null,onDone:()->Unit){
   if(saving)return
   saving=true
   viewModelScope.launch {
    try{
+    var createdCustomer=false
     require(cmd.customer.isNotBlank()&&cmd.customer.length<=100&&cmd.phone.length<=40&&cmd.description.length<=300&&cmd.deliveryDate.length<=50){"Invalid record fields"}
     val dao=db.dao()
     db.withTransaction{
      val norm=normalizedName(cmd.customer)
+     require(norm.isNotBlank()){"Customer name is required"}
      val matches=dao.allCustomers().filter{normalizedName(it.name)==norm}.map{it.id}.toMutableSet()
      dao.alias(norm)?.let{matches.add(it.customerId)}
      when(cmd.action){
@@ -81,7 +91,14 @@ class BusinessModel(private val db:BusinessDatabase):ViewModel() {
        dao.insertCustomer(Customer(name=cmd.customer.trim(),phone=cmd.phone.trim()))
       }
       "add_order","add_payment","add_alias" -> {
-       val id=selected?:matches.singleOrNull()?:error("Select the existing customer or create one first")
+       val id=selected?:matches.singleOrNull()?:run {
+        require(autoMessage!=null&&cmd.action!="add_alias"){"Select the existing customer or create one first"}
+        require(matches.isEmpty()){"Several customers match. Say their exact saved name or alias."}
+        val phone=cmd.phone.filter{it.isDigit()}
+        require(phone.isBlank()||dao.allCustomers().none{it.phone.filter{ch->ch.isDigit()}==phone}){"Phone belongs to an existing customer. Use their saved name."}
+        createdCustomer=true
+        dao.insertCustomer(Customer(name=cmd.customer.trim(),phone=cmd.phone.trim()))
+       }
        val c=dao.customer(id)?:error("Customer no longer exists")
        require(matches.isEmpty()||id in matches){"Name matches a different customer"}
        if(rememberAlias||cmd.action=="add_alias"){
@@ -99,8 +116,15 @@ class BusinessModel(private val db:BusinessDatabase):ViewModel() {
       else->error("Unsupported action")
      }
     }
-    alert="Saved locally";onDone()
-   }catch(e:Exception){alert=e.message ?: "Save failed"}finally{saving=false}
+    val saved=when(cmd.action){
+     "add_customer"->"Customer ${cmd.customer} added."
+     "add_order"->"${money(fils(cmd.amount)!!)} added to ${cmd.customer}'s account."
+     "add_payment"->"${money(fils(cmd.amount)!!)} payment recorded for ${cmd.customer}."
+     else->"Saved locally."
+    }
+    if(autoMessage!=null)autoMessage(if(createdCustomer)"New customer created. $saved" else saved,true) else alert="Saved locally"
+    onDone()
+   }catch(e:Exception){val errorText=e.message ?: "Save failed";if(autoMessage!=null)autoMessage(errorText,false)else alert=errorText}finally{saving=false}
   }
  }
 
@@ -145,18 +169,88 @@ class MainActivity:ComponentActivity(){
  var pending by remember { mutableStateOf<BusinessCommand?>(null) }
  var busy by remember { mutableStateOf(false) }
  val scope=rememberCoroutineScope()
- val voice=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){r->
-  if(r.resultCode==android.app.Activity.RESULT_OK) transcript=r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+ var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+ var listening by remember { mutableStateOf(false) }
+ var transcribing by remember { mutableStateOf(false) }
+ var voiceStatus by remember { mutableStateOf("") }
+ var voiceSuccess by remember { mutableStateOf(false) }
+ var submittedText by remember { mutableStateOf("") }
+ fun showStatus(text:String,success:Boolean=false){voiceStatus=text;voiceSuccess=success}
+ fun process(commandText:String){
+  if(busy||model.saving||commandText.isBlank())return
+  busy=true;submittedText=commandText;showStatus("Understanding your command…")
+  scope.launch{
+   try{
+    val cmd=VoiceCommands.parse(commandText,token).getOrThrow()
+    when(cmd.action){
+     "unknown"->showStatus(cmd.reply.ifBlank{"Please say the customer, amount and what to do."})
+     "lookup"->{
+      val id=model.match(cmd.customer)
+      if(id==null)showStatus("Customer not found. Use their saved name or add an alias.")
+      else {val balance=model.balance(id);showStatus("${cmd.customer}: ${money(kotlin.math.abs(balance))} "+if(balance<0)"credit" else "outstanding",true)}
+     }
+     "add_customer"->model.save(cmd,null,false,autoMessage={msg,ok->showStatus(msg,ok);if(!ok)submittedText=""}){}
+     "add_order","add_payment"->{
+      model.save(cmd,null,false,autoMessage={msg,ok->showStatus(msg,ok);if(!ok)submittedText=""}){}
+     }
+    }
+   }catch(e:Exception){submittedText="";showStatus(e.message?:"Could not understand command. Try again.")}
+   finally{busy=false}
+  }
+ }
+ val latestProcess by rememberUpdatedState<(String)->Unit>({process(it)})
+ fun closeSpeech(){
+  val active=speechRecognizer
+  speechRecognizer=null;listening=false;transcribing=false
+  active?.cancel();active?.destroy()
+ }
+ val lifecycleOwner=androidx.lifecycle.compose.LocalLifecycleOwner.current
+ DisposableEffect(lifecycleOwner){
+  val observer=androidx.lifecycle.LifecycleEventObserver{_,event->if(event==androidx.lifecycle.Lifecycle.Event.ON_STOP)closeSpeech()}
+  lifecycleOwner.lifecycle.addObserver(observer)
+  onDispose{lifecycleOwner.lifecycle.removeObserver(observer);closeSpeech()}
  }
  fun speech(){
-  val intent=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-   putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-   putExtra(RecognizerIntent.EXTRA_LANGUAGE,language)
-   putExtra(RecognizerIntent.EXTRA_PROMPT,"Speak your business command")
-  }
-  try{voice.launch(intent)}catch(_:Exception){model.message("Speech recognition unavailable. Type your command instead.")}
+  if(busy||model.saving||speechRecognizer!=null)return
+  if(!SpeechRecognizer.isRecognitionAvailable(context)){showStatus("Speech recognition unavailable. Type your command instead.");return}
+  transcript="";submittedText="";showStatus("Listening…")
+  try{
+   val recognizer=SpeechRecognizer.createSpeechRecognizer(context)
+   speechRecognizer=recognizer;listening=true;transcribing=false
+   recognizer.setRecognitionListener(object:RecognitionListener{
+    private fun active()=speechRecognizer===recognizer
+    private fun finish(){if(active()){speechRecognizer=null;listening=false;transcribing=false;recognizer.destroy()}}
+    override fun onReadyForSpeech(params:Bundle?){}
+    override fun onBeginningOfSpeech(){}
+    override fun onRmsChanged(rmsdB:Float){}
+    override fun onBufferReceived(buffer:ByteArray?){}
+    override fun onEndOfSpeech(){if(active()){transcribing=true;showStatus("Transcribing…")}}
+    override fun onError(error:Int){
+     if(!active())return
+     finish()
+     showStatus(when(error){SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT->"No speech recognized. Tap to try again.";SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS->"Microphone permission is required.";SpeechRecognizer.ERROR_NETWORK,SpeechRecognizer.ERROR_NETWORK_TIMEOUT->"Speech service network error. Try again or type.";else->"Speech recognition failed. Try again or type."})
+    }
+    override fun onResults(results:Bundle?){
+     if(!active())return
+     val spoken=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+     finish()
+     transcript=spoken
+     if(spoken.isBlank())showStatus("No speech recognized. Try again.")else latestProcess(spoken)
+    }
+    override fun onPartialResults(partialResults:Bundle?){
+     if(active())partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let{transcript=it}
+    }
+    override fun onEvent(eventType:Int,params:Bundle?){}
+   })
+   recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{
+    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    putExtra(RecognizerIntent.EXTRA_LANGUAGE,language)
+    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
+    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1)
+   })
+  }catch(e:Exception){closeSpeech();showStatus("Speech recognition unavailable. Type your command instead.")}
  }
- val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(it)speech() else model.message("Microphone permission denied. Type your command instead.")}
+ val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(it)speech()else showStatus("Microphone permission denied. Type your command instead.")}
  val cs by model.customers.collectAsState()
  val os by model.orders.collectAsState()
  val ps by model.payments.collectAsState()
@@ -166,7 +260,7 @@ class MainActivity:ComponentActivity(){
  Column(Modifier.fillMaxSize().background(green).statusBarsPadding().navigationBarsPadding()){
   Row(Modifier.fillMaxWidth().padding(horizontal=22.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
    Text("Bolo Business",Modifier.weight(1f),fontSize=27.sp,color=Color.White,fontWeight=FontWeight.Bold)
-   IconButton(onClick={tokenDraft=token;settings=true}){Icon(Icons.Default.Menu,contentDescription="Settings",tint=Color.White)}
+   IconButton(onClick={closeSpeech();tokenDraft=token;settings=true}){Icon(Icons.Default.Menu,contentDescription="Settings",tint=Color.White)}
   }
   if(tab=="Home"){
    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
@@ -177,22 +271,35 @@ class MainActivity:ComponentActivity(){
      Stat("Outstanding",money(outstanding),Modifier.weight(1f))
     }
     Spacer(Modifier.height(25.dp))
-    Box(Modifier.size(150.dp).background(mint,CircleShape).clickable{
-     if(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)speech()
-     else permission.launch(Manifest.permission.RECORD_AUDIO)
-    },contentAlignment=Alignment.Center){Icon(Icons.Default.Mic,"Speak",Modifier.size(48.dp),tint=Color.White)}
-    Spacer(Modifier.height(18.dp));Text("Tap to speak",fontWeight=FontWeight.Bold,fontSize=22.sp,color=Color.White)
-    Spacer(Modifier.height(24.dp));Text("بولیں، باقی کام ہم کریں گے",fontSize=18.sp,color=dim)
-    Spacer(Modifier.height(22.dp))
-    run {
-     OutlinedTextField(value=transcript,onValueChange={transcript=it},modifier=Modifier.fillMaxWidth(),label={Text("Review recognized speech")},colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedLabelColor=dim,unfocusedLabelColor=dim))
-     Spacer(Modifier.height(10.dp))
-     Button(onClick={scope.launch{
-      busy=true
-      VoiceCommands.parse(transcript,token).onSuccess{pending=it;selected=model.match(it.customer);rememberAlias=false}.onFailure{pending=BusinessCommand("unknown",reply=it.message ?: "AI failed")}
-      busy=false
-     }},enabled=!busy&&transcript.isNotBlank()&&!model.saving){Text(if(busy)"Understanding…" else "Understand command")}
+    val pulse=rememberInfiniteTransition(label="mic pulse")
+    val pulseSize by pulse.animateFloat(0.76f,1f,infiniteRepeatable(tween(850),RepeatMode.Reverse),label="pulse")
+    Box(Modifier.size(180.dp),contentAlignment=Alignment.Center){
+     if(listening)Box(Modifier.size((180*pulseSize).dp).background(Color(0xFF5FBF8E).copy(alpha=.25f),CircleShape))
+     Box(Modifier.size(150.dp).background(if(listening)Color(0xFF449B70)else mint,CircleShape).clickable(enabled=!busy&&!model.saving&&!transcribing){
+      if(listening){transcribing=true;showStatus("Transcribing…");speechRecognizer?.stopListening()}
+      else if(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)speech()
+      else permission.launch(Manifest.permission.RECORD_AUDIO)
+     },contentAlignment=Alignment.Center){
+      if(busy||model.saving||transcribing)CircularProgressIndicator(Modifier.size(42.dp),color=Color.White,strokeWidth=3.dp)
+      else Icon(if(listening)Icons.Default.Stop else Icons.Default.Mic,if(listening)"Finish speaking" else "Speak",Modifier.size(48.dp),tint=Color.White)
+     }
     }
+    Spacer(Modifier.height(10.dp));Text(when{transcribing->"Transcribing…";listening->"Listening…";busy->"Understanding…";model.saving->"Saving…";else->"Tap to speak"},fontWeight=FontWeight.Bold,fontSize=22.sp,color=Color.White)
+    if(listening&&!transcribing)Text("Tap again to finish",fontSize=13.sp,color=dim)
+    if(listening)TextButton(onClick={closeSpeech();showStatus("Listening cancelled.")}){Text("Cancel")}
+    Spacer(Modifier.height(16.dp));Text("بولیں، باقی کام ہم کریں گے",fontSize=18.sp,color=dim)
+    if(voiceStatus.isNotBlank()){
+     Spacer(Modifier.height(16.dp))
+     Row(Modifier.fillMaxWidth().background(panel,RoundedCornerShape(14.dp)).padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+      Icon(if(voiceSuccess)Icons.Default.CheckCircle else Icons.Default.Info,null,tint=if(voiceSuccess)Color(0xFF8BD6AE)else dim)
+      Spacer(Modifier.width(10.dp));Text(voiceStatus,color=Color.White,fontSize=15.sp,modifier=Modifier.weight(1f))
+     }
+    }
+    Spacer(Modifier.height(16.dp))
+    OutlinedTextField(value=transcript,onValueChange={transcript=it},enabled=!listening&&!busy&&!model.saving,modifier=Modifier.fillMaxWidth(),label={Text("Speak or type a command")},colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedLabelColor=dim,unfocusedLabelColor=dim))
+    Spacer(Modifier.height(10.dp))
+    Button(onClick={process(transcript)},enabled=!listening&&!busy&&transcript.isNotBlank()&&transcript!=submittedText&&!model.saving){Text("Run typed command")}
+
 
    }
   }else{
@@ -210,7 +317,7 @@ class MainActivity:ComponentActivity(){
   HorizontalDivider(color=dim.copy(alpha=.3f))
   Row(Modifier.fillMaxWidth().padding(vertical=10.dp)){
    listOf(Triple("Home",Icons.Default.Home,"Home"),Triple("Customers",Icons.Default.People,"Customers"),Triple("Orders",Icons.Default.ReceiptLong,"Orders"),Triple("Payments",Icons.Default.Wallet,"Payments"),Triple("Reports",Icons.Default.BarChart,"Reports")).forEach{(name,ic,label)->
-    Column(Modifier.weight(1f).clickable{tab=name},horizontalAlignment=Alignment.CenterHorizontally){
+    Column(Modifier.weight(1f).clickable{if(name!="Home")closeSpeech();tab=name},horizontalAlignment=Alignment.CenterHorizontally){
      Icon(ic,label,tint=if(tab==name)Color.White else dim)
      Text(label,color=if(tab==name)Color.White else dim,fontSize=10.sp,maxLines=1)
     }
