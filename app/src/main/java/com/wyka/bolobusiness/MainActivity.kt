@@ -50,6 +50,13 @@ class BusinessModel(private val db:BusinessDatabase):ViewModel() {
  val payments=db.dao().payments().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
  val memories=db.dao().memories().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
  suspend fun activeMemory()=db.dao().pendingMemory()
+ suspend fun recallContext():String{
+  val entries=db.dao().allMemories().take(30).map{m->
+   val original=runCatching{org.json.JSONObject(m.history.substringBefore("\n")).optString("user")}.getOrDefault("")
+   org.json.JSONObject().put("state",m.state).put("summary",m.summary).put("original",original.take(500)).toString()
+  }
+  return "Saved business memory entries (read-only):\n"+entries.joinToString("\n").take(23000)
+ }
  fun pauseMemory(){if(saving)return;viewModelScope.launch{db.withTransaction{val dao=db.dao();dao.pendingMemory()?.let{dao.updateMemory(it.copy(state="paused"))}}}}
  fun resumeMemory(id:Long){if(saving)return;viewModelScope.launch{db.withTransaction{val dao=db.dao();dao.pendingMemory()?.let{dao.updateMemory(it.copy(state="paused"))};dao.allMemories().firstOrNull{it.id==id&&it.state=="paused"}?.let{dao.updateMemory(it.copy(state="pending"))}}}}
  suspend fun remember(text:String,prior:BusinessMemory?,data:org.json.JSONObject):Pair<String,Boolean> = db.withTransaction{
@@ -257,6 +264,12 @@ class MainActivity:ComponentActivity(){
    try{
     val prior=model.activeMemory()
     val data=VoiceCommands.conversation(commandText,prior?.history.orEmpty(),token)
+    if(data.optString("kind")=="recall"&&prior==null){
+     val recalled=VoiceCommands.conversation(commandText,model.recallContext(),token)
+     require(recalled.optString("kind")=="recall"){"Please ask what you want to remember."}
+     showStatus(recalled.optString("reply").ifBlank{"I could not find that in recent business memory."},true)
+     return@launch
+    }
     if(data.optString("kind")!="command"||prior!=null){
      val (message,ok)=model.remember(commandText,prior,data)
      showStatus(message,ok)
