@@ -9,7 +9,15 @@ data class Order(@PrimaryKey(autoGenerate=true) val id:Long=0,val customerId:Lon
 data class Payment(@PrimaryKey(autoGenerate=true) val id:Long=0,val customerId:Long,val amountFils:Long,val note:String="",val createdAt:Long=System.currentTimeMillis())
 @Entity(tableName="aliases",foreignKeys=[ForeignKey(entity=Customer::class,parentColumns=["id"],childColumns=["customerId"],onDelete=ForeignKey.CASCADE)],indices=[Index("customerId")])
 data class Alias(@PrimaryKey val normalized:String,val customerId:Long)
+@Entity(tableName="memories")
+data class BusinessMemory(@PrimaryKey(autoGenerate=true) val id:Long=0,val history:String,val summary:String="",val question:String="",val state:String="pending",val createdAt:Long=System.currentTimeMillis())
 @Dao interface BusinessDao {
+ @Query("SELECT * FROM memories ORDER BY id DESC") fun memories():Flow<List<BusinessMemory>>
+ @Query("SELECT * FROM memories ORDER BY id DESC") suspend fun allMemories():List<BusinessMemory>
+ @Query("SELECT * FROM memories WHERE state='pending' ORDER BY id DESC LIMIT 1") suspend fun pendingMemory():BusinessMemory?
+ @Insert suspend fun insertMemory(memory:BusinessMemory):Long
+ @Update suspend fun updateMemory(memory:BusinessMemory)
+ @Query("DELETE FROM memories") suspend fun clearMemories()
  @Query("SELECT * FROM customers") suspend fun allCustomers():List<Customer>
  @Query("SELECT * FROM orders") suspend fun allOrders():List<Order>
  @Query("SELECT * FROM payments") suspend fun allPayments():List<Payment>
@@ -30,7 +38,7 @@ data class Alias(@PrimaryKey val normalized:String,val customerId:Long)
  @Insert suspend fun insertOrder(order:Order):Long
  @Insert suspend fun insertPayment(payment:Payment):Long
 }
-@Database(entities=[Customer::class,Order::class,Payment::class,Alias::class],version=2,exportSchema=false)
+@Database(entities=[Customer::class,Order::class,Payment::class,Alias::class,BusinessMemory::class],version=3,exportSchema=false)
 abstract class BusinessDatabase:RoomDatabase(){abstract fun dao():BusinessDao}
 fun fils(bhd:String):Long? {
  val v=bhd.trim().toBigDecimalOrNull() ?: return null
@@ -45,5 +53,11 @@ val migration1to2=object:androidx.room.migration.Migration(1,2){
  override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
   db.execSQL("CREATE TABLE IF NOT EXISTS aliases (normalized TEXT NOT NULL PRIMARY KEY, customerId INTEGER NOT NULL, FOREIGN KEY(customerId) REFERENCES customers(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
   db.execSQL("CREATE INDEX IF NOT EXISTS index_aliases_customerId ON aliases(customerId)")
+ }
+}
+ 
+val migration2to3=object:androidx.room.migration.Migration(2,3){
+ override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
+  db.execSQL("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, history TEXT NOT NULL, summary TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, createdAt INTEGER NOT NULL)")
  }
 }
