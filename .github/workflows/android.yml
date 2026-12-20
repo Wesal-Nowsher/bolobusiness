@@ -29,7 +29,8 @@ jobs:
       - name: Verify APK signature and package
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk | head -n 8
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/bolo-badging.txt"
+          head -n 8 "$RUNNER_TEMP/bolo-badging.txt"
       - uses: actions/upload-artifact@v4
         id: artifact
         continue-on-error: true
