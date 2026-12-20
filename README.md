@@ -1,36 +1,12 @@
-# Bolo Business — Android MVP
-
-Native Kotlin + Jetpack Compose Android app with local Room/SQLite storage. No Supabase.
-
-## Features
-- Dark green dashboard matching the provided design
-- Customers, orders, payments and reports
-- Business amounts in Bahraini dinars, stored as integer fils
-- Android speech recognition language selection: English, Urdu, Arabic
-- Editable transcription and AI command interpretation over an optional HTTPS endpoint
-- **Review and confirm** before database writes
-- Debug APK via GitHub Actions
-
-## Run
-Open project in Android Studio with JDK 17 or open the Actions tab to build the APK. Android 8+ is supported.
-
-## AI endpoint
-Configure **Settings > HTTPS AI parser URL**. Request: `{"text":"Ahmed paid 5 dinars"}`. Expected JSON response:
-
-```json
-{"action":"add_payment","customer":"Ahmed","amount":"5.000","description":"","deliveryDate":"","phone":"","reply":""}
-```
-
-Actions: `add_customer`, `add_order`, `add_payment`, `lookup`, `unknown`.
-`lookup` is reserved and is not implemented yet. The new customer must be created before an order or payment is saved.
-
-Use a small HTTPS proxy to invoke Gemini or Groq. **Never embed API keys in a client APK.** Require structured JSON, restrict actions, impose rate limits, and give the user a chance to confirm all changes. Arabic/Urdu voice recognition availability depends on the phone's recognition service and may require internet.
-
-## Free / low-cost AI
-- Google Gemini API free tier: subject to account, region, model, and quota; check current conditions.
-- Groq developer free plan: rate limited and not intended as an unlimited production allowance.
-- Local rule-based parser: free but limited command flexibility.
-- On-device small language model: no per-request fee, but practical support for Arabic and Urdu depends heavily on hardware/model.
-
-## Known limitations
-This is an MVP, not accounting-ready. No secure encrypted backup, multi-device sync, user accounts, payment-to-order allocation, edit/delete screens, or subscription activation. No AI service is bundled; without a configured parser URL, voice transcription can work but AI-driven storage will not. Record data can be lost if the application is uninstalled. Dashboard 'Today's sales' currently shows the day's received payments.
+# Bolo Business Android MVP
+Kotlin/Compose and local Room SQLite. Android 8+.
+## APK
+Open Actions > Android debug APK > latest successful run > bolo-business-debug-apk. Extract app-debug.apk and install on a test Android device (allow installation from the selected source). Debug builds are not production releases.
+## Setup
+Open the menu, select English, Urdu or Arabic, enter the existing BOLO_TEST_TOKEN from Vercel (not the Gemini API key) and save. The client calls https://bolobusiness.vercel.app/api/command with an Authorization: Bearer header. The token is encrypted with Android Keystore at rest. The Gemini key remains server-only. Speech recognition availability depends on the installed Android voice engine; typing works as fallback.
+## Records
+Add a customer manually in Customers or using an AI command. Voice and manual orders/payments require confirmation and an existing customer. Names are normalized and aliases can be saved explicitly when choosing a customer; no automatic cross-script identity merging. Duplicate normalized names and duplicate nonempty phone digits are blocked. BHD amounts are stored as integer fils. Outstanding is calculated per customer; advances are not applied to other customers. Reports show totals and today's receipts.
+## Backup
+Use menu > Export backup to save local JSON via Android's document picker; it contains private records but no credentials. Keep the plaintext file secure. Restore replaces all business records after explicit confirmation, validates references and uses a single database transaction. Back up before restoring. No cloud database or automatic backup.
+## Limitations
+MVP for testing, not production accounting: no invoice allocation, editing/deleting transactions, multi-device sync, full UI translation or secure per-shop subscription authentication. Use only the test token for development; rotate it if exposed. Hosted speech and Gemini may process commands remotely. Confirm all interpreted transactions before saving.
