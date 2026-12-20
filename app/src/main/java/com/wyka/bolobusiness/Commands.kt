@@ -29,5 +29,22 @@ object VoiceCommands {
    }
   }
  }
+ suspend fun conversation(text:String,history:String,token:String):JSONObject=withContext(Dispatchers.IO){
+  require(token.length>=32){"Enter the test token in Settings"}
+  require(text.isNotBlank()&&text.length<=6000&&history.length<=24000){"Conversation is too long. Start a new conversation."}
+  val body=JSONObject().put("mode","conversation").put("text",text).put("history",history).put("today",java.time.LocalDate.now().toString())
+  val req=Request.Builder().url("https://bolobusiness.vercel.app/api/command").header("Authorization","Bearer $token").post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+  client.newCall(req).execute().use { response->
+   require(response.isSuccessful){"AI service returned ${response.code}"}
+   val raw=response.body?.string()?:error("Empty response")
+   require(raw.length<20000){"Response too large"}
+   JSONObject(raw).also{require(it.optString("kind") in setOf("command","deal","note","clarify")){"Conversation service not deployed yet. Try again after the Vercel deployment."}}
+  }
+ }
+ fun command(json:JSONObject):BusinessCommand{
+  val cmd=BusinessCommand(json.optString("action").lowercase(),json.optString("customer").trim(),json.optString("phone").trim(),json.optString("description").trim(),json.optString("amount").trim(),json.optString("deliveryDate").trim(),json.optString("reply").trim())
+  require(cmd.action in setOf("add_customer","add_order","add_payment","lookup","unknown")){"Unrecognized command"}
+  return cmd
+ }
  private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).callTimeout(java.time.Duration.ofSeconds(25)).build()
 }
