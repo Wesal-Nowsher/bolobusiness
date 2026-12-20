@@ -48,6 +48,67 @@ class BusinessModel(private val db:BusinessDatabase):ViewModel() {
  val customers=db.dao().customers().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
  val orders=db.dao().orders().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
  val payments=db.dao().payments().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
+ val memories=db.dao().memories().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
+ suspend fun activeMemory()=db.dao().pendingMemory()
+ fun pauseMemory(){if(saving)return;viewModelScope.launch{db.withTransaction{val dao=db.dao();dao.pendingMemory()?.let{dao.updateMemory(it.copy(state="paused"))}}}}
+ fun resumeMemory(id:Long){if(saving)return;viewModelScope.launch{db.withTransaction{val dao=db.dao();dao.pendingMemory()?.let{dao.updateMemory(it.copy(state="paused"))};dao.allMemories().firstOrNull{it.id==id&&it.state=="paused"}?.let{dao.updateMemory(it.copy(state="pending"))}}}}
+ suspend fun remember(text:String,prior:BusinessMemory?,data:org.json.JSONObject):Pair<String,Boolean> = db.withTransaction{
+  val dao=db.dao()
+  require(dao.pendingMemory()?.id==prior?.id){"Conversation changed. Please try again."}
+  val kind=data.optString("kind")
+  fun field(name:String)=data.optString(name).trim()
+  var question=field("question")
+  var summary=field("summary").ifBlank{ prior?.summary?.ifBlank{text.take(700)}?:text.take(700) }
+  val total=fils(field("total"))?.takeIf{it>0}
+  val received=fils(field("received"))
+  val service=field("service")
+  val buyer=field("agreedWith")
+  val payer=field("receivedFrom")
+  val future=field("remainingFrom")
+  val currency=field("currency").uppercase(java.util.Locale.ROOT)
+  val due=field("dueDate")
+  // Never create a financial entry without validated facts, regardless of model confidence.
+  if(kind=="deal"){
+   val missing=when{
+    service.isBlank()||service.length>300->"What service or item was agreed?"
+    buyer.isBlank()||buyer.length>100->"Who did you agree the deal with?"
+    total==null->"What was the total agreed amount?"
+    received==null->"How much did you actually receive? Say zero if nothing was received."
+    received>total->"The received amount exceeds the agreed total. What are the correct amounts?"
+    received>0&&(payer.isBlank()||payer.length>100)->"Who paid the amount you received?"
+    !currency.matches(Regex("[A-Z]{3}"))->"What currency are these amounts in?"
+    due.isNotBlank()&&runCatching{java.time.LocalDate.parse(due)}.isFailure->"What is the full payment due date?"
+    else->""
+   }
+   if(question.isBlank())question=missing
+  }
+  if(kind=="clarify"||kind=="command")question=question.ifBlank{field("reply").ifBlank{"Could you clarify the missing detail, or pause this conversation to start another?"}}
+  val recorded=question.isBlank()&&(kind=="deal"||kind=="note")
+  var response=question
+  if(recorded&&kind=="deal"){
+   val agreed=checkNotNull(total);val paid=checkNotNull(received)
+   summary=("Service: "+service+"; agreed with "+buyer+"; total "+field("total")+" "+currency+
+    "; received "+field("received")+" "+currency+(if(paid>0)" from "+payer else "")+
+    "; remaining "+java.math.BigDecimal.valueOf(agreed-paid,3).stripTrailingZeros().toPlainString()+" "+currency+
+    (if(future.isNotBlank())" expected from "+future.take(100) else "")+(if(due.isNotBlank())" on "+due else "")+"; "+summary).take(1800)
+   if(currency=="BHD"){
+    val norm=normalizedName(buyer);require(norm.isNotBlank()){"Invalid customer name"}
+    val matches=dao.allCustomers().filter{normalizedName(it.name)==norm}.map{it.id}.toMutableSet()
+    dao.alias(norm)?.let{matches.add(it.customerId)}
+    require(matches.size<=1){"Several customers match; provide their exact saved name."}
+    val id=matches.singleOrNull()?:dao.insertCustomer(Customer(name=buyer))
+    dao.insertOrder(Order(customerId=id,description=service,totalFils=agreed))
+    if(paid>0)dao.insertPayment(Payment(customerId=id,amountFils=paid,note=("Received from "+payer+" for "+service).take(300)))
+    response="Saved: "+money(agreed)+" deal, "+money(paid)+" received, "+money(agreed-paid)+" outstanding."
+   }else response="Saved in business memory. "+currency+" amounts are not posted to the BHD ledger."
+  }else if(recorded)response="Remembered: "+summary
+  val turn=org.json.JSONObject().put("user",text).put("question",question).put("facts",data).toString()
+  val history=listOfNotNull(prior?.history,turn).filter{it.isNotBlank()}.joinToString("\n")
+  require(history.length<=24000){"Conversation is too long. Pause it and start a new conversation."}
+  val memory=(prior?:BusinessMemory(history="")).copy(history=history,summary=summary,question=question,state=if(recorded)"complete" else "pending")
+  if(prior==null)dao.insertMemory(memory)else dao.updateMemory(memory)
+  response to recorded
+ }
  var alert by mutableStateOf(""); private set
  fun clearAlert(){alert=""}
  fun message(value:String){alert=value}
@@ -131,7 +192,7 @@ class BusinessModel(private val db:BusinessDatabase):ViewModel() {
 }
 class MainActivity:ComponentActivity(){
  override fun onCreate(savedInstanceState:android.os.Bundle?){super.onCreate(savedInstanceState)
-  val db=Room.databaseBuilder(applicationContext,BusinessDatabase::class.java,"bolo_business.db").addMigrations(migration1to2).build()
+  val db=Room.databaseBuilder(applicationContext,BusinessDatabase::class.java,"bolo_business.db").addMigrations(migration1to2,migration2to3).build()
   val factory=object:ViewModelProvider.Factory{
    @Suppress("UNCHECKED_CAST") override fun <T:ViewModel> create(modelClass:Class<T>):T=BusinessModel(db) as T
   }
@@ -174,6 +235,19 @@ class MainActivity:ComponentActivity(){
  var transcribing by remember { mutableStateOf(false) }
  var voiceStatus by remember { mutableStateOf("") }
  var voiceSuccess by remember { mutableStateOf(false) }
+ val memories by model.memories.collectAsState()
+ val currentMemory=memories.firstOrNull{it.state=="pending"}
+ var speakQuestions by remember { mutableStateOf(prefs.getBoolean("speakQuestions",true)) }
+ var speechReady by remember { mutableStateOf(false) }
+ val tts=remember { android.speech.tts.TextToSpeech(context.applicationContext){status->speechReady=status==android.speech.tts.TextToSpeech.SUCCESS} }
+ DisposableEffect(tts){onDispose{tts.stop();tts.shutdown()}}
+ LaunchedEffect(currentMemory?.id,currentMemory?.question,speechReady,speakQuestions){
+  val q=currentMemory?.question.orEmpty()
+  if(speakQuestions&&speechReady&&q.isNotBlank()){
+   val locale=if(q.any{it in '\u0600'..'\u06ff'})java.util.Locale.forLanguageTag(if(language=="ar-BH")"ar" else "ur") else java.util.Locale.forLanguageTag(if(language=="ur-PK")"ur-PK" else "en-US")
+   if(tts.setLanguage(locale)>=0)tts.speak(q,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"bolo-question")
+  }
+ }
  var submittedText by remember { mutableStateOf("") }
  fun showStatus(text:String,success:Boolean=false){voiceStatus=text;voiceSuccess=success}
  fun process(commandText:String){
@@ -181,7 +255,15 @@ class MainActivity:ComponentActivity(){
   busy=true;submittedText=commandText;showStatus("Understanding your command…")
   scope.launch{
    try{
-    val cmd=VoiceCommands.parse(commandText,token).getOrThrow()
+    val prior=model.activeMemory()
+    val data=VoiceCommands.conversation(commandText,prior?.history.orEmpty(),token)
+    if(data.optString("kind")!="command"||prior!=null){
+     val (message,ok)=model.remember(commandText,prior,data)
+     showStatus(message,ok)
+     transcript="";submittedText=""
+     return@launch
+    }
+    val cmd=VoiceCommands.command(data)
     when(cmd.action){
      "unknown"->showStatus(cmd.reply.ifBlank{"Please say the customer, amount and what to do."})
      "lookup"->{
@@ -213,7 +295,7 @@ class MainActivity:ComponentActivity(){
  fun speech(){
   if(busy||model.saving||speechRecognizer!=null)return
   if(!SpeechRecognizer.isRecognitionAvailable(context)){showStatus("Speech recognition unavailable. Type your command instead.");return}
-  transcript="";submittedText="";showStatus("Listening…")
+  tts.stop();transcript="";submittedText="";showStatus("Listening…")
   try{
    val recognizer=SpeechRecognizer.createSpeechRecognizer(context)
    speechRecognizer=recognizer;listening=true;transcribing=false
@@ -247,6 +329,8 @@ class MainActivity:ComponentActivity(){
     putExtra(RecognizerIntent.EXTRA_LANGUAGE,language)
     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1)
+    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,2500L)
+    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,1500L)
    })
   }catch(e:Exception){closeSpeech();showStatus("Speech recognition unavailable. Type your command instead.")}
  }
@@ -287,6 +371,10 @@ class MainActivity:ComponentActivity(){
     Spacer(Modifier.height(10.dp));Text(when{transcribing->"Transcribing…";listening->"Listening…";busy->"Understanding…";model.saving->"Saving…";else->"Tap to speak"},fontWeight=FontWeight.Bold,fontSize=22.sp,color=Color.White)
     if(listening&&!transcribing)Text("Tap again to finish",fontSize=13.sp,color=dim)
     if(listening)TextButton(onClick={closeSpeech();showStatus("Listening cancelled.")}){Text("Cancel")}
+    currentMemory?.let{m->
+     Record("Bolo is listening to your story",m.question.ifBlank{"Continue speaking to finish this record."})
+     TextButton(onClick={model.pauseMemory();showStatus("Conversation saved for later.");transcript="";submittedText=""},enabled=!busy&&!model.saving){Text("Start another conversation")}
+    }
     Spacer(Modifier.height(16.dp));Text("بولیں، باقی کام ہم کریں گے",fontSize=18.sp,color=dim)
     if(voiceStatus.isNotBlank()){
      Spacer(Modifier.height(16.dp))
@@ -298,7 +386,15 @@ class MainActivity:ComponentActivity(){
     Spacer(Modifier.height(16.dp))
     OutlinedTextField(value=transcript,onValueChange={transcript=it},enabled=!listening&&!busy&&!model.saving,modifier=Modifier.fillMaxWidth(),label={Text("Speak or type a command")},colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedLabelColor=dim,unfocusedLabelColor=dim))
     Spacer(Modifier.height(10.dp))
-    Button(onClick={process(transcript)},enabled=!listening&&!busy&&transcript.isNotBlank()&&transcript!=submittedText&&!model.saving){Text("Run typed command")}
+    Button(onClick={process(transcript)},enabled=!listening&&!busy&&transcript.isNotBlank()&&transcript!=submittedText&&!model.saving){Text(if(currentMemory!=null)"Answer Bolo" else "Send")}
+    if(memories.isNotEmpty()){
+     Spacer(Modifier.height(20.dp));Text("Business memory",color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.fillMaxWidth())
+     memories.filter{it.state!="pending"}.take(20).forEach{m->
+      val original=runCatching{org.json.JSONObject(m.history.substringBefore("\n")).optString("user")}.getOrDefault("")
+      Record(if(m.state=="paused")"Unfinished conversation" else "Remembered",m.summary+(if(original.isNotBlank())"\nYou said: "+original else ""))
+      if(m.state=="paused")TextButton(onClick={model.resumeMemory(m.id);showStatus(m.question);transcript="";submittedText=""},enabled=!busy&&!model.saving){Text("Continue conversation")}
+     }
+    }
 
 
    }
@@ -331,12 +427,13 @@ class MainActivity:ComponentActivity(){
    Row(verticalAlignment=Alignment.CenterVertically){RadioButton(selected=language==code,onClick={language=code});Text(name)}
   }
   OutlinedTextField(value=tokenDraft,onValueChange={tokenDraft=it},label={Text("BOLO_TEST_TOKEN")},visualTransformation=PasswordVisualTransformation(),singleLine=true)
+  Row(verticalAlignment=Alignment.CenterVertically){Checkbox(checked=speakQuestions,onCheckedChange={speakQuestions=it;prefs.edit().putBoolean("speakQuestions",it).apply();if(!it)tts.stop()});Text("Speak follow-up questions")}
   Text("Gemini receives command text; Android speech services may process audio remotely.",fontSize=12.sp)
   TextButton(onClick={settings=false;backupConfirm=true},enabled=!model.saving){Text("Export backup")}
   TextButton(onClick={settings=false;restoreConfirm=true},enabled=!model.saving){Text("Restore backup")}
  }},confirmButton={TextButton(onClick={try{tokenStore.save(tokenDraft.trim());token=tokenDraft.trim();prefs.edit().putString("language",language).remove("endpoint").apply();settings=false}catch(e:Exception){settings=false;model.message(e.message?:"Could not save token")}}){Text("Save")}},dismissButton={TextButton(onClick={settings=false}){Text("Cancel")}})
  if(backupConfirm)AlertDialog(onDismissRequest={backupConfirm=false},title={Text("Export business backup?")},text={Text("The JSON file contains customer and financial information in plaintext. Store it privately. It does not contain the API token.")},confirmButton={TextButton(onClick={backupConfirm=false;exporter.launch("bolo-business-backup.json")}){Text("Export")}},dismissButton={TextButton(onClick={backupConfirm=false}){Text("Cancel")}})
- if(restoreConfirm)AlertDialog(onDismissRequest={restoreConfirm=false},title={Text("Replace all business records?")},text={Text("Restore replaces current customers, aliases, orders and payments. Export a backup first. Only select a trusted Bolo backup file.")},confirmButton={TextButton(onClick={restoreConfirm=false;importer.launch(arrayOf("application/json","text/plain","application/octet-stream"))}){Text("Choose backup")}},dismissButton={TextButton(onClick={restoreConfirm=false}){Text("Cancel")}})
+ if(restoreConfirm)AlertDialog(onDismissRequest={restoreConfirm=false},title={Text("Replace all business records?")},text={Text("Restore replaces current customers, aliases, orders, payments and business memory. Export a backup first. Only select a trusted Bolo backup file.")},confirmButton={TextButton(onClick={restoreConfirm=false;importer.launch(arrayOf("application/json","text/plain","application/octet-stream"))}){Text("Choose backup")}},dismissButton={TextButton(onClick={restoreConfirm=false}){Text("Cancel")}})
  pending?.let{cmd->
   AlertDialog(onDismissRequest={if(!model.saving)pending=null},title={Text(when(cmd.action){"add_customer"->"New customer";"add_order"->"New order";"add_payment"->"Record payment";"add_alias"->"Add customer alias";"lookup"->"Customer balance";else->"Clarify command"})},text={
    Column(Modifier.heightIn(max=430.dp).verticalScroll(rememberScrollState())){
