@@ -38,7 +38,7 @@ object VoiceCommands {
    require(response.isSuccessful){"AI service returned ${response.code}"}
    val raw=response.body?.string()?:error("Empty response")
    require(raw.length<20000){"Response too large"}
-   JSONObject(raw).also{require(it.optString("kind") in setOf("command","deal","note","clarify")){"Conversation service not deployed yet. Try again after the Vercel deployment."}}
+   JSONObject(raw).also{require(it.optString("kind") in setOf("command","deal","note","clarify","recall")){"Conversation service not deployed yet. Try again after the Vercel deployment."}}
   }
  }
  fun command(json:JSONObject):BusinessCommand{
