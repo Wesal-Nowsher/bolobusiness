@@ -1,1 +1,31 @@
-<!doctype html><html><head><title>Bolo Business API</title></head><body><h1>Bolo Business API</h1><p>Service online. Android command endpoint: /api/command</p></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#142d25"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Bolo Business</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/bolo-icon.svg"><link rel="stylesheet" href="/bolo.css">
+</head>
+<body>
+<header><a class="brand" href="#talk"><span class="brand-mark">b<span>.</span></span><span>Bolo<span class="brand-light"> Business</span></span></a><button id="settings-open" class="icon-button" aria-label="Settings">⚙</button></header>
+<main>
+<section id="talk" class="page">
+<div class="welcome"><div><p class="eyebrow" id="date-label"></p><h1>Just tell Bolo<span>.</span></h1><p class="muted">Your business, remembered.</p></div><span id="connection" class="pill">Online</span></div>
+<div class="stat-grid"><article class="stat"><span>Today's receipts</span><strong id="today-receipts">0.000 <small>BHD</small></strong></article><article class="stat"><span>Outstanding</span><strong id="outstanding">0.000 <small>BHD</small></strong></article></div>
+<div class="voice-card">
+<div id="active-question" class="question" hidden><span class="eyebrow">BOLO ASKS</span><p id="question-text"></p><button id="pause" class="small-button">Save for later</button></div>
+<button id="mic" class="mic" aria-label="Start speaking"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></svg></button>
+<h2 id="mic-label">Tap to speak</h2><p class="urdu" lang="ur">بولیں، باقی کام ہم کریں گے</p>
+<form id="command-form"><label class="sr-only" for="command">Speak or type a command</label><textarea id="command" maxlength="6000" rows="3" placeholder="Ahmad ke account mein 10 dinar add kar do…"></textarea><div class="compose-row"><select id="language" aria-label="Speech language"><option value="en-US">English</option><option value="ur-PK">اردو</option><option value="ar-BH">العربية</option></select><button id="send" class="primary" type="submit">Send <span aria-hidden="true">↑</span></button></div></form>
+<p id="status" class="status" role="status" aria-live="polite"></p><p id="voice-hint" class="fine muted"></p>
+</div>
+<div class="section-head"><h2>Recent memory</h2><a href="#memory">View all</a></div><div id="recent-memory"></div>
+</section>
+<section id="customers" class="page" hidden><div class="section-head"><h1>Customers</h1></div><input id="customer-search" type="search" placeholder="Search name or alias" aria-label="Search customers"><div id="customer-list"></div></section>
+<section id="activity" class="page" hidden><h1>Activity</h1><div class="stat-grid"><article class="stat"><span>Total orders</span><strong id="total-orders"></strong></article><article class="stat"><span>Total payments</span><strong id="total-payments"></strong></article></div><div class="section-head"><h2>Transactions</h2><select id="activity-filter" aria-label="Filter transactions"><option value="all">All</option><option value="order">Orders</option><option value="payment">Payments</option></select></div><div id="activity-list"></div></section>
+<section id="memory" class="page" hidden><h1>Business memory</h1><p class="muted">Saved stories, unfinished conversations and payment promises.</p><input id="memory-search" type="search" placeholder="Search memory" aria-label="Search memory"><div id="memory-list"></div></section>
+</main>
+<nav aria-label="Main navigation"><a href="#talk" data-page="talk"><span>◉</span>Talk</a><a href="#customers" data-page="customers"><span>♙</span>Customers</a><a href="#activity" data-page="activity"><span>▤</span>Activity</a><a href="#memory" data-page="memory"><span>◷</span>Memory</a></nav>
+<dialog id="settings"><form method="dialog" class="dialog-head"><h2>Settings</h2><button class="icon-button" aria-label="Close">×</button></form><label for="token">Bolo test token</label><input id="token" type="password" autocomplete="off" placeholder="BOLO_TEST_TOKEN"><p class="fine muted">Paste your existing Vercel test token, not the Gemini API key. It is kept in this page’s memory only.</p><button id="save-token" class="primary full">Connect</button><label class="check"><input type="checkbox" id="speak-questions" checked> Speak follow-up questions</label><hr><h3>Local records</h3><p class="fine muted">Records stay in this browser. Export regularly; clearing browser data can erase them. Command text is sent to the AI service.</p><button id="export" class="secondary full">Export backup</button><button id="restore" class="secondary full">Restore backup</button><input id="backup-file" type="file" accept=".json,application/json" hidden><p id="settings-status" class="status" role="status"></p><hr><h3>Install on iPhone</h3><p class="fine muted">Open in Safari, tap Share → Add to Home Screen. Use the keyboard microphone if browser speech recognition is unavailable.</p></dialog>
+<dialog id="customer-dialog"><form method="dialog" class="dialog-head"><h2 id="customer-title">Customer</h2><button class="icon-button" aria-label="Close">×</button></form><div id="customer-detail"></div><form id="alias-form"><label for="alias">Remember another name</label><input id="alias" required maxlength="100" placeholder="Alias"><button class="primary full" type="submit">Save alias</button><p id="alias-status" class="status"></p></form></dialog>
+<script type="module" src="/bolo.js"></script>
+</body></html>
